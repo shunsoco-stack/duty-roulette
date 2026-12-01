@@ -164,6 +164,15 @@ npm run build
 npm start
 ```
 
+Chromium と WebKit でスマートフォン表示（390×844）の抽選・交代を検証できます。
+
+```bash
+npx playwright install chromium webkit
+npm run test:e2e
+```
+
+スクリーンショットは `.cache/playwright/` に保存されます。
+
 コードの整形は次のコマンドです。Prettierを依存関係に追加する必要はありません。
 
 ```bash

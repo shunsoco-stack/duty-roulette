@@ -10,5 +10,6 @@ require.extensions[".ts"] = (module, filename) => {
   module._compile(result.outputText, filename);
 };
 require("./logic.js");
+require("./replacement.js");
 require("./seed.js");
 require("./validation.js");
