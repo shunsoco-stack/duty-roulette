@@ -218,14 +218,22 @@ test("回し直しの前後と理由を保存", () => {
   assert.deepEqual(s.audit[0].to, ["m1"]);
   assert.equal(s.audit[0].reason, "来客対応");
 });
-test("回し直した後の確定方法", () => {
-  const s = confirmDraw(
-    recordRedraw(fixture(), "morning", ["m0"], ["m1"], "来客対応", NOW),
-    "morning",
-    ["m1"],
-    NOW,
-  );
+test("確定した抽選の回し直し理由だけを記録", () => {
+  let s = recordRedraw(fixture(), "morning", ["m0"], ["m1"], "前の抽選", NOW);
+  s = recordRedraw(s, "morning", ["m0"], ["m1"], "来客対応", NOW);
+  s = recordRedraw(s, "morning", ["m1"], ["m2"], "外出", NOW);
+  const redrawIds = s.audit.slice(1).map((entry) => entry.id);
+  s = confirmDraw(s, "morning", ["m2"], NOW, redrawIds);
   assert.equal(s.history[0].method, "redraw");
+  assert.equal(s.history[0].note, "来客対応 / 外出");
+  assert.equal(s.audit.length, 3);
+});
+test("以前の回し直しと同じ結果でも新しい抽選として確定", () => {
+  const previous = recordRedraw(fixture(), "morning", ["m0"], ["m1"], "来客対応", NOW);
+  const s = confirmDraw(previous, "morning", ["m1"], NOW);
+  assert.equal(s.history[0].method, "roulette");
+  assert.equal(s.history[0].note, "");
+  assert.deepEqual(s.audit, previous.audit);
 });
 test("交代先と理由を記録", () => {
   const s = confirmDraw(fixture(), "morning", ["m0"], NOW);

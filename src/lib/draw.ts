@@ -1,6 +1,6 @@
 import type { Candidate, State, Assignment } from "./types";
 import { japanNow, isDutyDay } from "./dates";
-import { candidates } from "./fairness";
+import { candidates, replacementCandidates } from "./fairness";
 
 export function draw(rows: Candidate[], count: number, random: () => number): string[] {
   const pool = rows.filter((r) => !r.reasons.length && r.weight > 0);
@@ -34,6 +34,7 @@ export function recordRedraw(
   to: string[],
   reason: string,
   now: Date,
+  id = crypto.randomUUID(),
 ): State {
   if (!reason.trim() || reason.length > 200)
     throw new Error("回し直す理由を200文字以内で入力してください");
@@ -42,7 +43,7 @@ export function recordRedraw(
     audit: [
       ...state.audit,
       {
-        id: `redraw-${now.getTime()}`,
+        id,
         ...japanNow(now),
         dutyId,
         kind: "redraw",
@@ -53,7 +54,13 @@ export function recordRedraw(
     ],
   };
 }
-export function confirmDraw(state: State, dutyId: string, memberIds: string[], now: Date): State {
+export function confirmDraw(
+  state: State,
+  dutyId: string,
+  memberIds: string[],
+  now: Date,
+  redrawIds: readonly string[] = [],
+): State {
   const { date, time } = japanNow(now);
   const duty = state.duties.find((d) => d.id === dutyId);
   if (!duty || !isDutyDay(date, duty, state)) throw new Error("今日はこの当番の日ではありません");
@@ -69,7 +76,7 @@ export function confirmDraw(state: State, dutyId: string, memberIds: string[], n
   )
     throw new Error("候補者の状態が変わりました。回し直してください。");
   const redraws = state.audit.filter(
-    (a) => a.date === date && a.dutyId === dutyId && a.kind === "redraw",
+    (a) => redrawIds.includes(a.id) && a.date === date && a.dutyId === dutyId && a.kind === "redraw",
   );
   const record: Assignment = {
     id: `h-${date}-${dutyId}`,
@@ -105,8 +112,9 @@ export function replaceAssignment(
     reason.length > 200
   )
     throw new Error("交代先と理由を確認してください");
-  const row = candidates(state, duty, record.date).rows.find((r) => r.member.id === toId);
-  if (!row || row.reasons.length) throw new Error("このメンバーは交代の対象外です");
+  const { members } = replacementCandidates(state, duty, record.date, record.memberIds);
+  if (!members.some((member) => member.id === toId))
+    throw new Error("このメンバーは交代の対象外です");
   const memberIds = record.memberIds.map((id) => (id === fromId ? toId : id));
   return {
     ...state,

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useApp } from "./app-provider";
 import { PageHeading, Avatar } from "./ui";
 import { Wheel } from "./wheel";
-import { candidates } from "@/lib/fairness";
+import { candidates, replacementCandidates } from "@/lib/fairness";
 import { confirmDraw, draw, recordRedraw, replaceAssignment, secureRandom } from "@/lib/draw";
 import { dateLabel, isDutyDay, nextDay } from "@/lib/dates";
 import { playSpinSound } from "@/lib/sound";
@@ -14,7 +14,10 @@ export function Spin({ dutyId }: { dutyId: string }) {
 }
 function SpinSession({ dutyId }: { dutyId: string }) {
   const { state, today, update } = useApp();
-  const [provisional, setProvisional] = useState<string[]>([]);
+  const [provisional, setProvisional] = useState<{
+    memberIds: string[];
+    redrawIds: string[];
+  } | null>(null);
   const [spinning, setSpinning] = useState(false);
   const [rotation, setRotation] = useState(0);
   const [duration, setDuration] = useState(3000);
@@ -48,16 +51,25 @@ function SpinSession({ dutyId }: { dutyId: string }) {
   }
   const options = candidates(state, duty, today);
   const record = state.history.find((h) => h.date === today && h.dutyId === dutyId);
+  const replacements = record
+    ? replacementCandidates(state, duty, today, record.memberIds)
+    : null;
   const redraws = state.audit.filter((a) => a.date === today && a.kind === "redraw");
-  const result = record?.memberIds ?? provisional;
+  const result = record?.memberIds ?? provisional?.memberIds ?? [];
   function spin() {
     if (!state || !duty || spinning) return;
     setError("");
     try {
-      if (provisional.length && !reason.trim()) throw new Error("回し直す理由を入力してください");
+      if (provisional && !reason.trim()) throw new Error("回し直す理由を入力してください");
       const winners = draw(options.rows, duty.count, secureRandom);
-      if (provisional.length)
-        update(recordRedraw(state, dutyId, provisional, winners, reason, new Date()));
+      let redrawIds: string[] = [];
+      if (provisional) {
+        const id = crypto.randomUUID();
+        update((current) =>
+          recordRedraw(current, dutyId, provisional.memberIds, winners, reason, new Date(), id),
+        );
+        redrawIds = [...provisional.redrawIds, id];
+      }
       const ms = matchMedia("(prefers-reduced-motion: reduce)").matches ? 180 : 3000;
       setDuration(ms);
       const eligible = options.rows.filter((r) => !r.reasons.length);
@@ -67,7 +79,7 @@ function SpinSession({ dutyId }: { dutyId: string }) {
       setSpinning(true);
       const stopSound = state.sound ? playSpinSound(ms) : () => {};
       const timer = setTimeout(() => {
-        setProvisional(winners);
+        setProvisional({ memberIds: winners, redrawIds });
         setSpinning(false);
         setReason("");
       }, ms);
@@ -125,18 +137,27 @@ function SpinSession({ dutyId }: { dutyId: string }) {
             <>
               <button
                 className="primary large"
-                disabled={spinning || !options.enough || !!provisional.length}
+                disabled={spinning || !options.enough || !!provisional}
                 onClick={spin}
               >
                 {spinning ? "ルーレット回転中…" : "↻ ルーレットを回す"}
               </button>
-              {provisional.length > 0 && !spinning && (
+              {provisional && !spinning && (
                 <div className="result-actions">
                   <button
                     className="primary large"
                     onClick={() => {
                       try {
-                        update((current) => confirmDraw(current, dutyId, provisional, new Date()));
+                        update((current) =>
+                          confirmDraw(
+                            current,
+                            dutyId,
+                            provisional.memberIds,
+                            new Date(),
+                            provisional.redrawIds,
+                          ),
+                        );
+                        setError("");
                       } catch (e) {
                         setError((e as Error).message);
                       }
@@ -158,7 +179,7 @@ function SpinSession({ dutyId }: { dutyId: string }) {
               )}
             </>
           )}
-          {record && (
+          {record && replacements && (
             <form
               className="replacement-form"
               onSubmit={(e) => {
@@ -184,6 +205,10 @@ function SpinSession({ dutyId }: { dutyId: string }) {
               }}
             >
               <h3>担当を交代する</h3>
+              {replacements.overlapRelaxed && (
+                <p className="notice">交代できる人が限られるため、他の当番との重複を許可します。</p>
+              )}
+              {!replacements.members.length && <p className="hint">交代できるメンバーがいません。</p>}
               <label>
                 現在の担当
                 <select
@@ -201,13 +226,11 @@ function SpinSession({ dutyId }: { dutyId: string }) {
                 交代先
                 <select required value={to} onChange={(e) => setTo(e.target.value)}>
                   <option value="">選択してください</option>
-                  {options.rows
-                    .filter((r) => !r.reasons.length && !record.memberIds.includes(r.member.id))
-                    .map((r) => (
-                      <option key={r.member.id} value={r.member.id}>
-                        {r.member.name}
-                      </option>
-                    ))}
+                  {replacements.members.map((member) => (
+                    <option key={member.id} value={member.id}>
+                      {member.name}
+                    </option>
+                  ))}
                 </select>
               </label>
               <label>
@@ -219,7 +242,9 @@ function SpinSession({ dutyId }: { dutyId: string }) {
                   onChange={(e) => setReason(e.target.value)}
                 />
               </label>
-              <button type="submit">交代を記録する</button>
+              <button type="submit" disabled={!replacements.members.length}>
+                交代を記録する
+              </button>
             </form>
           )}
           {error && (
@@ -242,12 +267,12 @@ function SpinSession({ dutyId }: { dutyId: string }) {
               ? "2人のいずれかに選ばれる確率です（合計200%）。"
               : "担当回数が少ない人ほど当たりやすくなります。"}
           </p>
-          {options.overlapRelaxed && (
+          {!record && options.overlapRelaxed && (
             <p className="notice">
               人数が足りないため、今日は他の当番と重ねてよい設定で抽選します。
             </p>
           )}
-          {!options.enough && (
+          {!record && !options.enough && (
             <p className="error">
               候補者が足りません。不在・対象・直近回避の設定を確認してください。
             </p>
